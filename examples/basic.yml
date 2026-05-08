@@ -1,0 +1,20 @@
+name: costdiff
+on:
+  pull_request:
+
+jobs:
+  costdiff:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: InferenceLabs/costdiff-action@v1
+        with:
+          config-path: costdiff.yaml
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

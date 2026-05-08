@@ -1,0 +1,169 @@
+name: costdiff
+description: "Replay LLM scenarios on a PR, diff token cost against the baseline branch, post a sticky comment, fail on regression."
+author: InferenceLabs
+branding:
+  icon: dollar-sign
+  color: green
+
+inputs:
+  config-path:
+    description: "Path to costdiff.yaml."
+    default: costdiff.yaml
+    required: false
+  baseline-source:
+    description: "How to resolve the baseline. 'merge-base' (default) checks out the merge-base with the PR base branch and re-runs there. 'main-artifact' downloads a pre-uploaded baseline_report.json from a workflow artifact named 'costdiff-baseline'."
+    default: merge-base
+    required: false
+  comment-on-pr:
+    description: "Post (or update) a sticky PR comment with the diff."
+    default: "true"
+    required: false
+  fail-on-regression:
+    description: "Fail the job if cost regression exceeds thresholds."
+    default: "true"
+    required: false
+  python-version:
+    description: "Python version used to run costdiff."
+    default: "3.11"
+    required: false
+  costdiff-version:
+    description: "Version of inferenceci to install. Defaults to the latest matching v0.x.x."
+    default: ""
+    required: false
+  working-directory:
+    description: "Working directory containing costdiff.yaml. Defaults to the repo root."
+    default: "."
+    required: false
+
+outputs:
+  exit-code:
+    description: "0 within thresholds, 1 regression, 2 input error."
+    value: ${{ steps.compare.outputs.exit_code }}
+  report-path:
+    description: "Absolute path of head_report.json."
+    value: ${{ steps.run-head.outputs.report }}
+  baseline-path:
+    description: "Absolute path of baseline_report.json (if a baseline was produced)."
+    value: ${{ steps.run-baseline.outputs.report }}
+  comment-body:
+    description: "Path to the rendered markdown comment file."
+    value: ${{ steps.compare.outputs.comment }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install costdiff
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.costdiff-version }}" ]; then
+          pip install "inferenceci==${{ inputs.costdiff-version }}"
+        else
+          pip install inferenceci
+        fi
+        costdiff version
+
+    - name: Run head
+      id: run-head
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        costdiff run --config "${{ inputs.config-path }}" --output head_report.json
+        echo "report=$(pwd)/head_report.json" >> "$GITHUB_OUTPUT"
+
+    - name: Resolve baseline ref
+      id: baseline-ref
+      if: ${{ inputs.baseline-source == 'merge-base' }}
+      shell: bash
+      run: |
+        BASE_REF="${{ github.base_ref }}"
+        if [ -z "$BASE_REF" ]; then BASE_REF="main"; fi
+        git fetch origin "$BASE_REF" --depth=50 || true
+        BASE_SHA=$(git merge-base "origin/$BASE_REF" HEAD || git rev-parse "origin/$BASE_REF")
+        echo "sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+        echo "Baseline SHA: $BASE_SHA"
+
+    - name: Run baseline (worktree)
+      id: run-baseline
+      if: ${{ inputs.baseline-source == 'merge-base' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        BASE_SHA="${{ steps.baseline-ref.outputs.sha }}"
+        WORKTREE="$RUNNER_TEMP/costdiff-baseline"
+        rm -rf "$WORKTREE"
+        git worktree add --detach "$WORKTREE" "$BASE_SHA"
+        if [ ! -f "$WORKTREE/${{ inputs.config-path }}" ]; then
+          echo "::warning::baseline commit $BASE_SHA has no ${{ inputs.config-path }}; skipping baseline run"
+          git worktree remove --force "$WORKTREE"
+          exit 0
+        fi
+        ( cd "$WORKTREE" && costdiff run --config "${{ inputs.config-path }}" --output baseline_report.json )
+        cp "$WORKTREE/baseline_report.json" baseline_report.json
+        git worktree remove --force "$WORKTREE"
+        echo "report=$(pwd)/baseline_report.json" >> "$GITHUB_OUTPUT"
+
+    - name: Download baseline artifact
+      if: ${{ inputs.baseline-source == 'main-artifact' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: costdiff-baseline
+        path: ${{ inputs.working-directory }}
+
+    - name: Compare
+      id: compare
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        if [ ! -f baseline_report.json ]; then
+          echo "::warning::no baseline_report.json — skipping diff (likely first PR or new repo)"
+          echo "exit_code=0" >> "$GITHUB_OUTPUT"
+          echo "comment=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        set +e
+        costdiff compare baseline_report.json head_report.json \
+          --config "${{ inputs.config-path }}" --format markdown > comment.md
+        EXIT=$?
+        set -e
+        echo "exit_code=$EXIT" >> "$GITHUB_OUTPUT"
+        echo "comment=$(pwd)/comment.md" >> "$GITHUB_OUTPUT"
+        echo "----- diff comment -----"
+        cat comment.md
+        echo "------------------------"
+
+    - name: Post sticky PR comment
+      if: ${{ inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' && steps.compare.outputs.comment != '' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        MARKER='<!-- costdiff:comment -->'
+        EXISTING=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq \
+          ".[] | select(.body | contains(\"$MARKER\")) | .id" | head -n1)
+        if [ -n "$EXISTING" ]; then
+          gh api -X PATCH "repos/$REPO/issues/comments/$EXISTING" \
+            -F body="$(cat comment.md)"
+          echo "updated comment $EXISTING"
+        else
+          gh pr comment "$PR" --repo "$REPO" --body-file comment.md
+          echo "created new comment"
+        fi
+
+    - name: Enforce regression check
+      if: ${{ inputs.fail-on-regression == 'true' && steps.compare.outputs.exit_code != '0' }}
+      shell: bash
+      run: |
+        if [ "${{ steps.compare.outputs.exit_code }}" = "2" ]; then
+          echo "::error::costdiff input error (exit 2)"
+        else
+          echo "::error::costdiff: cost regression exceeded thresholds"
+        fi
+        exit 1

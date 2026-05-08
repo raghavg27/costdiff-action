@@ -1,0 +1,48 @@
+# Two-workflow setup: produce a baseline report on `main` (nightly), then
+# diff PRs against that artifact instead of re-running scenarios twice.
+
+# .github/workflows/costdiff-baseline.yml
+name: costdiff-baseline
+on:
+  push: { branches: [main] }
+  schedule:
+    - cron: "0 4 * * *"
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install inferenceci
+      - run: costdiff run --config costdiff.yaml --output baseline_report.json
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: costdiff-baseline
+          path: baseline_report.json
+          retention-days: 14
+
+---
+# .github/workflows/costdiff-pr.yml
+name: costdiff
+on:
+  pull_request:
+
+jobs:
+  costdiff:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: InferenceLabs/costdiff-action@v1
+        with:
+          baseline-source: main-artifact
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
