@@ -1,6 +1,6 @@
 # costdiff-action
 
-GitHub Action for [`costdiff`](https://github.com/InferenceLabs/InferenceCI) —
+GitHub Action for [`costdiff`](https://github.com/raghavg27/InferenceCI) —
 replay your LLM scenarios on every PR, diff token cost against the baseline
 branch, post a sticky comment, fail the check on regression.
 
@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }                # need history for merge-base
-      - uses: InferenceLabs/costdiff-action@v1
+      - uses: raghavg27/costdiff-action@v1
         with:
           config-path: costdiff.yaml
         env:
@@ -131,13 +131,13 @@ A typical 3-scenario × 3-runs suite usually costs **under one cent** per PR.
 Pin to the major version (`@v1`) for automatic patches:
 
 ```yaml
-- uses: InferenceLabs/costdiff-action@v1
+- uses: raghavg27/costdiff-action@v1
 ```
 
 Or pin to an exact tag for full reproducibility:
 
 ```yaml
-- uses: InferenceLabs/costdiff-action@v1.0.0
+- uses: raghavg27/costdiff-action@v1.0.0
 ```
 
 ---

@@ -40,7 +40,7 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
-      - uses: InferenceLabs/costdiff-action@v1
+      - uses: raghavg27/costdiff-action@v1
         with:
           baseline-source: main-artifact
         env:
